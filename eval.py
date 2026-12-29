@@ -4,12 +4,13 @@ Evaluate the RAG pipeline in rag.py.
   python eval.py mydoc.pdf golden.jsonl                      # retrieval + gate only (fast)
   python eval.py mydoc.pdf golden.jsonl --judge qwen2.5:7b   # also generation quality
 
+Compare setups by overriding settings from rag.py, for example:
+  python eval.py mydoc.pdf golden.jsonl --chunk-size 1000 --top-k 5 --out run2.csv
+
 Close the Gradio app first: embedded Qdrant allows only one process at a time.
-Note: indexing here replaces whatever PDF the app had indexed.
+Evaluation uses its own collection, so the app's index is left alone.
 """
 import argparse, csv, json
-
-import rag   # needs the __main__ guard around demo.launch()
 
 
 def first_hit_rank(docs, gold_pages):
@@ -24,18 +25,26 @@ def mean(xs):
     return sum(xs) / len(xs) if xs else float("nan")
 
 
-def judge(model, instruction):
+def csv_safe(v):
+    """Stop spreadsheets from running a cell as a formula."""
+    if isinstance(v, str) and v.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + v
+    return v
+
+
+def judge(client, model, instruction):
     """Ask a local LLM for a yes/no verdict."""
-    resp = rag.ollama.generate(
-        model=model,
-        prompt=instruction + '\n\nReply only as JSON: {"verdict": "yes"} or {"verdict": "no"}',
-        format="json",
-        options={"temperature": 0, "num_ctx": 4096},
-    )
     try:
+        resp = client.generate(
+            model=model,
+            prompt=instruction + '\n\nReply only as JSON: {"verdict": "yes"} or {"verdict": "no"}',
+            format="json",
+            options={"temperature": 0, "num_ctx": 4096},
+        )
         v = str(json.loads(resp["response"])["verdict"]).strip().lower()
-    except (ValueError, KeyError, TypeError):
-        return None          # unreadable verdict: left out of the average
+    except Exception as err:     # timeout, server error or unreadable verdict
+        print(f"  judge gave no verdict ({type(err).__name__}); left out of the average")
+        return None
     return {"yes": 1, "no": 0}.get(v)
 
 
@@ -45,6 +54,12 @@ def main():
     ap.add_argument("golden")
     ap.add_argument("--judge", help="Ollama model used to grade answers")
     ap.add_argument("--out", default="eval_results.csv")
+    ap.add_argument("--chunk-size", type=int)
+    ap.add_argument("--chunk-overlap", type=int)
+    ap.add_argument("--top-k", type=int)
+    ap.add_argument("--fetch-k", type=int)
+    ap.add_argument("--floor", type=float, help="weak-context score floor")
+    ap.add_argument("--llm", help="Ollama model that writes the answers")
     args = ap.parse_args()
 
     with open(args.golden, encoding="utf-8") as f:
@@ -52,8 +67,28 @@ def main():
     for c in cases:
         if c["answerable"] and not c.get("gold_pages"):
             raise SystemExit(f"Answerable question without gold_pages: {c['question']}")
+        if c["answerable"] and args.judge and not c.get("reference"):
+            raise SystemExit(f"--judge needs a reference answer for: {c['question']}")
 
-    print(f"Indexed {rag.index_pdf(args.pdf)} chunks. Running {len(cases)} questions…")
+    # imported late: loading rag loads the models and opens the database
+    import rag
+    rag.COLLECTION = "eval_docs"          # leave the app's collection alone
+    for name, value in [("CHUNK_SIZE", args.chunk_size),
+                        ("CHUNK_OVERLAP", args.chunk_overlap),
+                        ("TOP_K", args.top_k), ("FETCH_K", args.fetch_k),
+                        ("SCORE_FLOOR", args.floor), ("LLM_MODEL", args.llm)]:
+        if value is not None:
+            setattr(rag, name, value)
+    if not 0 <= rag.CHUNK_OVERLAP < rag.CHUNK_SIZE:
+        raise SystemExit("Chunk overlap must be at least 0 and smaller than chunk size.")
+    client = rag.ollama.Client(timeout=300) if args.judge else None
+
+    n_chunks = rag.index_pdf(args.pdf)
+    if n_chunks == 0:
+        raise SystemExit("No extractable text in this PDF (is it a scan?). Nothing to evaluate.")
+    print(f"Settings: chunk={rag.CHUNK_SIZE}/{rag.CHUNK_OVERLAP} fetch_k={rag.FETCH_K} "
+          f"top_k={rag.TOP_K} floor={rag.SCORE_FLOOR} llm={rag.LLM_MODEL}")
+    print(f"Indexed {n_chunks} chunks. Running {len(cases)} questions…")
 
     rows = []
     for c in cases:
@@ -78,21 +113,21 @@ def main():
             ans, q = state["answer"], c["question"]
             row["gate"], row["answer"] = route, ans
             row["refused"] = 1 if route == "weak" else judge(
-                args.judge,
+                client, args.judge,
                 f"Question: {q}\nResponse: {ans}\n\nDoes the response say that the "
                 "information is not available, instead of answering?")
             if c["answerable"]:
                 row["correct"] = judge(
-                    args.judge,
+                    client, args.judge,
                     f"Question: {q}\nReference answer: {c['reference']}\n"
                     f"Response: {ans}\n\nDoes the response agree with the reference "
                     "answer on the key facts?")
-                if route == "ok":
-                    context = "\n\n".join(d["text"] for d in state["reranked"])
-                    row["faithful"] = judge(
-                        args.judge,
-                        f"Context:\n{context}\n\nResponse: {ans}\n\nIs every claim in "
-                        "the response supported by the context?")
+            if route == "ok":
+                context = "\n\n".join(d["text"] for d in state["reranked"])
+                row["faithful"] = judge(
+                    client, args.judge,
+                    f"Context:\n{context}\n\nResponse: {ans}\n\nIs every claim in "
+                    "the response supported by the context?")
         rows.append(row)
 
     yes = [r for r in rows if r["answerable"]]
@@ -116,6 +151,8 @@ def main():
         s = sorted({r["top_score"] for r in rows if r["top_score"] != float("-inf")})
         # halfway between neighbouring scores, so the floor is not on a boundary
         floors = [rag.SCORE_FLOOR] + [(x + y) / 2 for x, y in zip(s, s[1:])]
+        if s:                                  # also: pass everything, block everything
+            floors += [s[0], s[-1] + 1e-6]
         best = max(floors, key=lambda t: sum(rates(t)))
         print(f"\n=== Weak-context gate ({len(no)} unanswerable questions) ===")
         for label, t in [("current", rag.SCORE_FLOOR), ("best on this set", best)]:
@@ -129,7 +166,7 @@ def main():
             print(f"{label:34}{mean(vals):.2f}  (n={len(vals)})")
         print("\n=== Generation ===")
         report("Correctness", yes, "correct")
-        report("Faithfulness", yes, "faithful")
+        report("Faithfulness (all answers)", rows, "faithful")
         report("Refused when unanswerable", no, "refused")
         report("Wrongly refused when answerable", yes, "refused")
 
@@ -138,7 +175,7 @@ def main():
     with open(args.out, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
-        w.writerows(rows)
+        w.writerows({k: csv_safe(v) for k, v in r.items()} for r in rows)
     print(f"\nPer-question details: {args.out}")
 
 
