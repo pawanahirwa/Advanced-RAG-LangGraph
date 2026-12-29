@@ -1,0 +1,3 @@
+{"question": "REPLACE: a question answered on page 2", "answerable": true, "gold_pages": [2], "reference": "REPLACE: the correct answer"}
+{"question": "REPLACE: a question answered on page 5", "answerable": true, "gold_pages": [5], "reference": "REPLACE: the correct answer"}
+{"question": "REPLACE: a question close to the document's topic that it does not answer", "answerable": false}

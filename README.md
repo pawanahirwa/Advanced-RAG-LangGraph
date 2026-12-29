@@ -71,7 +71,7 @@ pip install -r requirements.txt
 ### 3. Run
 
 ```bash
-python rag_langgraph.py
+python rag.py
 ```
 
 Open the local URL shown in the terminal (usually `http://127.0.0.1:7860`).
@@ -86,7 +86,7 @@ Open the local URL shown in the terminal (usually `http://127.0.0.1:7860`).
 
 ## ⚙️ Configuration
 
-All settings are at the top of `rag_langgraph.py`:
+All settings are at the top of `rag.py`:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
@@ -98,6 +98,19 @@ All settings are at the top of `rag_langgraph.py`:
 
 **Low on RAM?** Swap `RERANK_MODEL` to `cross-encoder/ms-marco-MiniLM-L-6-v2` (~80 MB).
 **More RAM?** Scale up to `bge-base`, `bge-reranker-v2-m3`, and `qwen2.5:1.5b` / `llama3.2:3b`.
+
+## 📊 Evaluation
+
+`eval.py` measures retrieval (Hit@k, MRR, before and after reranking), the weak-context gate, and, with `--judge`, answer correctness, faithfulness and refusals.
+
+1. Replace the template lines in `golden.jsonl` with real questions about one PDF, including some it cannot answer. Page numbers count from the first page of the file.
+2. Close the Gradio app (embedded Qdrant allows one process at a time). Evaluation re-indexes the collection.
+3. Run:
+
+```bash
+python eval.py mydoc.pdf golden.jsonl
+python eval.py mydoc.pdf golden.jsonl --judge qwen2.5:7b   # pull the judge model first
+```
 
 ## 📄 License
 

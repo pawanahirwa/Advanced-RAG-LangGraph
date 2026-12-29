@@ -250,4 +250,5 @@ with gr.Blocks(title="LangGraph RAG") as demo:
     send.click(on_ask, inputs=[q_in, page_in, chat], outputs=[chat, q_in])
     q_in.submit(on_ask, inputs=[q_in, page_in, chat], outputs=[chat, q_in])
 
-demo.launch()
+if __name__ == "__main__":
+    demo.launch()
