@@ -26,6 +26,8 @@ RERANK_MODEL  = "BAAI/bge-reranker-base"     # ~1.1 GB  (heaviest piece)
 LLM_MODEL     = "qwen2.5:0.5b"               # ~400 MB; try qwen2.5:1.5b if RAM allows
 COLLECTION    = "pdf_docs"
 EMBED_DIM     = 384
+CHUNK_SIZE    = 700   # characters per chunk
+CHUNK_OVERLAP = 100   # characters shared by neighbouring chunks
 FETCH_K       = 10    # how many to retrieve before reranking
 TOP_K         = 3     # how many to keep after reranking
 SCORE_FLOOR   = 0.0   # min rerank score to consider a chunk "relevant"
@@ -57,7 +59,7 @@ def index_pdf(pdf_path: str) -> int:
     for page_num, page in enumerate(reader.pages):
         text = page.extract_text() or ""
         # simple chunking: ~700 chars with overlap
-        size, overlap = 700, 100
+        size, overlap = CHUNK_SIZE, CHUNK_OVERLAP
         start = 0
         while start < len(text):
             piece = text[start:start + size].strip()

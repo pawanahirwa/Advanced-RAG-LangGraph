@@ -104,13 +104,15 @@ All settings are at the top of `rag.py`:
 `eval.py` measures retrieval (Hit@k, MRR, before and after reranking), the weak-context gate, and, with `--judge`, answer correctness, faithfulness and refusals.
 
 1. Replace the template lines in `golden.jsonl` with real questions about one PDF, including some it cannot answer. Page numbers count from the first page of the file.
-2. Close the Gradio app (embedded Qdrant allows one process at a time). Evaluation re-indexes the collection.
+2. Close the Gradio app (embedded Qdrant allows one process at a time). Evaluation uses its own collection, so the app's index is left alone.
 3. Run:
 
 ```bash
 python eval.py mydoc.pdf golden.jsonl
 python eval.py mydoc.pdf golden.jsonl --judge qwen2.5:7b   # pull the judge model first
 ```
+
+To compare setups, change one setting at a time and write each run to its own file: `--chunk-size`, `--chunk-overlap`, `--top-k`, `--fetch-k`, `--floor`, `--llm`, `--out`.
 
 ## 📄 License
 
